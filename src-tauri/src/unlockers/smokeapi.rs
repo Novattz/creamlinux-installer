@@ -20,6 +20,72 @@ pub struct HookInstall {
     pub proxy_fallback: bool,
 }
 
+// What hook mode will do, decided before touching any files
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum HookPlan {
+    SelfHook { dll: String },
+    Koaloader { proxy: String, is_fallback: bool },
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum HookPlanError {
+    ProxyExists(String),
+    InvalidProxy(String),
+}
+
+impl std::fmt::Display for HookPlanError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            HookPlanError::ProxyExists(dll) => write!(
+                f,
+                "{} already exists next to the game executable. Confirm the overwrite to back it up and replace it.",
+                dll
+            ),
+            HookPlanError::InvalidProxy(msg) => write!(f, "{}", msg),
+        }
+    }
+}
+
+/// Decide how hook mode installs SmokeAPI without touching the filesystem.
+/// `existing` holds the lowercase file names already in the exe folder.
+pub(crate) fn plan_hook(
+    choice: &crate::pe_inspector::ProxyChoice,
+    imports: &[String],
+    existing: &[String],
+    scan: impl FnOnce(&[&str]) -> crate::pe_inspector::ProxyScanResult,
+) -> Result<HookPlan, HookPlanError> {
+    use crate::pe_inspector::ProxyChoice;
+
+    match choice {
+        ProxyChoice::Auto => {
+            let self_hook = SELF_HOOK_DLLS.iter().find(|dll| {
+                imports.iter().any(|i| i == *dll) && !existing.iter().any(|e| e == *dll)
+            });
+
+            match self_hook {
+                Some(dll) => Ok(HookPlan::SelfHook { dll: dll.to_string() }),
+                None => {
+                    let mut exclude: Vec<&str> = crate::pe_inspector::PROTON_SKIP_PROXIES.to_vec();
+                    exclude.extend(existing.iter().map(|e| e.as_str()));
+                    let scan = scan(&exclude);
+                    Ok(HookPlan::Koaloader {
+                        proxy: scan.proxy_name,
+                        is_fallback: scan.is_fallback,
+                    })
+                }
+            }
+        }
+        ProxyChoice::Manual(name) => {
+            let proxy = crate::pe_inspector::validate_proxy(name)
+                .map_err(HookPlanError::InvalidProxy)?;
+            if existing.iter().any(|e| e == &proxy) {
+                return Err(HookPlanError::ProxyExists(proxy));
+            }
+            Ok(HookPlan::Koaloader { proxy, is_fallback: false })
+        }
+    }
+}
+
 pub struct SmokeAPI;
 
 #[async_trait]
@@ -418,7 +484,15 @@ impl SmokeAPI {
 
     /// Hook mode for Proton games. steam_api stays untouched, SmokeAPI is loaded as
     /// version/winhttp/winmm.dll if the exe imports one, otherwise through Koaloader.
-    pub(crate) fn install_hook(game_path: &str, exe_path: &Path) -> Result<HookInstall, String> {
+    /// A manual choice always goes through Koaloader.
+    pub(crate) fn install_hook(
+        game_path: &str,
+        exe_path: &Path,
+        choice: &crate::pe_inspector::ProxyChoice,
+        allow_overwrite: bool,
+    ) -> Result<HookInstall, String> {
+        use crate::pe_inspector::ProxyChoice;
+
         let game_dir = Path::new(game_path);
         let exe_dir = exe_path.parent().ok_or("Failed to get executable directory")?;
         let is_64bit = crate::pe_inspector::is_64bit_exe(exe_path);
@@ -431,6 +505,7 @@ impl SmokeAPI {
         );
 
         // DLLs the game already ships next to the exe, never overwrite those
+        // unless the user confirmed the overwrite
         let existing: Vec<String> = fs::read_dir(exe_dir)
             .map_err(|e| format!("Failed to read executable directory: {}", e))?
             .filter_map(Result::ok)
@@ -438,34 +513,55 @@ impl SmokeAPI {
             .collect();
 
         let imports = crate::pe_inspector::get_pe_imports(exe_path);
-        let self_hook = SELF_HOOK_DLLS
-            .iter()
-            .find(|dll| imports.iter().any(|i| i == *dll) && !existing.iter().any(|e| e == *dll));
+        let plan = match plan_hook(choice, &imports, &existing, |exclude| {
+            crate::pe_inspector::find_best_proxy(exe_path, exclude)
+        }) {
+            Ok(plan) => plan,
+            Err(HookPlanError::ProxyExists(dll)) if allow_overwrite => {
+                HookPlan::Koaloader { proxy: dll, is_fallback: false }
+            }
+            Err(e) => return Err(e.to_string()),
+        };
 
-        let (smoke_dest, proxy_file, proxy_name, proxy_fallback) = match self_hook {
-            Some(dll) => {
-                let dest = exe_dir.join(dll);
+        let rel = |p: &Path| p.strip_prefix(game_dir).unwrap_or(p).to_string_lossy().to_string();
+        let mut proxy_backup: Option<String> = None;
+
+        let (smoke_dest, proxy_file, proxy_name, proxy_fallback, proxy_choice) = match plan {
+            HookPlan::SelfHook { dll } => {
+                let dest = exe_dir.join(&dll);
                 fs::copy(&smoke_src, &dest)
                     .map_err(|e| format!("Failed to install SmokeAPI as {}: {}", dll, e))?;
                 info!("Self hook: installed SmokeAPI as {}", dest.display());
-                (dest, None, dll.to_string(), false)
+                (dest, None, dll, false, ProxyChoice::Auto)
             }
-            None => {
-                let mut exclude: Vec<&str> = crate::pe_inspector::PROTON_SKIP_PROXIES.to_vec();
-                exclude.extend(existing.iter().map(|e| e.as_str()));
+            HookPlan::Koaloader { proxy, is_fallback } => {
+                let proxy_path = exe_dir.join(&proxy);
+                if proxy_path.exists() {
+                    // Back up the game's own DLL so uninstall can put it back
+                    let backup_name = format!("{}.creamlinux-orig", proxy);
+                    let backup_path = exe_dir.join(&backup_name);
+                    fs::copy(&proxy_path, &backup_path)
+                        .map_err(|e| format!("Failed to back up existing {}: {}", proxy, e))?;
+                    proxy_backup = Some(rel(&backup_path));
+                    info!("Backed up existing {} to {}", proxy, backup_path.display());
+                }
 
-                let scan = crate::unlockers::Koaloader::install_proxy(exe_path, &exclude)?;
+                crate::unlockers::Koaloader::install_proxy_named(exe_path, &proxy)?;
+
                 let smoke_name = if is_64bit { "smoke_api64.dll" } else { "smoke_api32.dll" };
                 let dest = exe_dir.join(smoke_name);
                 fs::copy(&smoke_src, &dest)
                     .map_err(|e| format!("Failed to copy {}: {}", smoke_name, e))?;
                 crate::unlockers::Koaloader::write_koaloader_config(exe_path)?;
-                info!("Koaloader: proxy {} loads {}", scan.proxy_name, dest.display());
-                (dest, Some(exe_dir.join(&scan.proxy_name)), scan.proxy_name, scan.is_fallback)
+                info!("Koaloader: proxy {} loads {}", proxy, dest.display());
+
+                let recorded_choice = match choice {
+                    ProxyChoice::Manual(_) => ProxyChoice::Manual(proxy.clone()),
+                    ProxyChoice::Auto => ProxyChoice::Auto,
+                };
+                (dest, Some(proxy_path), proxy, is_fallback, recorded_choice)
             }
         };
-
-        let rel = |p: &Path| p.strip_prefix(game_dir).unwrap_or(p).to_string_lossy().to_string();
 
         Ok(HookInstall {
             hook: crate::cache::SmokeHook {
@@ -474,6 +570,8 @@ impl SmokeAPI {
                 proxy_file: proxy_file.as_deref().map(rel),
                 override_dll: proxy_name.trim_end_matches(".dll").to_string(),
                 is_64bit,
+                proxy_choice,
+                proxy_backup,
             },
             proxy_fallback,
         })
@@ -502,6 +600,29 @@ impl SmokeAPI {
             }
         }
 
+        // Put the game's original DLL back if we backed it up
+        if let (Some(proxy), Some(backup)) = (&hook.proxy_file, &hook.proxy_backup) {
+            let proxy_path = game_dir.join(proxy);
+            let backup_path = game_dir.join(backup);
+            if backup_path.exists() {
+                match fs::rename(&backup_path, &proxy_path) {
+                    Ok(_) => info!("Restored original {}", proxy_path.display()),
+                    Err(e) => {
+                        warn!(
+                            "Failed to restore original {}: {}",
+                            proxy_path.display(),
+                            e
+                        );
+                        if let Err(copy_err) = fs::copy(&backup_path, &proxy_path)
+                            .and_then(|_| fs::remove_file(&backup_path))
+                        {
+                            error!("Failed to restore backup file: {}", copy_err);
+                        }
+                    }
+                }
+            }
+        }
+
         info!("SmokeAPI (hook) uninstalled from: {}", game_path);
         Ok(())
     }
@@ -512,6 +633,21 @@ impl SmokeAPI {
         let dest = Path::new(game_path).join(&hook.smoke_file);
         fs::copy(&src, &dest).map_err(|e| format!("Failed to update {}: {}", dest.display(), e))?;
         info!("Updated SmokeAPI (hook) at {}", dest.display());
+
+        // Refresh the Koaloader proxy too if hook mode installed one
+        if let Some(proxy_file) = &hook.proxy_file {
+            let proxy_dest = Path::new(game_path).join(proxy_file);
+            match crate::unlockers::Koaloader::get_proxy_dll(&hook.override_dll, hook.is_64bit)
+                .and_then(|proxy_src| {
+                    fs::copy(&proxy_src, &proxy_dest)
+                        .map(|_| ())
+                        .map_err(|e| format!("Failed to update {}: {}", proxy_dest.display(), e))
+                }) {
+                Ok(_) => info!("Updated Koaloader proxy at {}", proxy_dest.display()),
+                Err(e) => warn!("Failed to update Koaloader proxy: {}", e),
+            }
+        }
+
         Ok(())
     }
 
@@ -552,5 +688,126 @@ impl SmokeAPI {
         }
 
         Err("libsteam_api.so not found in game directory".to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::pe_inspector::{ProxyChoice, ProxyScanResult};
+
+    #[test]
+    fn plan_auto_self_hooks_imported_dll() {
+        let plan = plan_hook(
+            &ProxyChoice::Auto,
+            &["version.dll".to_string()],
+            &["game.exe".to_string()],
+            |_| panic!("scan should not run for a self hook"),
+        )
+        .unwrap();
+        assert_eq!(plan, HookPlan::SelfHook { dll: "version.dll".to_string() });
+    }
+
+    #[test]
+    fn plan_auto_skips_existing_dll_and_scans() {
+        let plan = plan_hook(
+            &ProxyChoice::Auto,
+            &["version.dll".to_string()],
+            &["version.dll".to_string()],
+            |exclude| {
+                assert!(exclude.contains(&"version.dll"));
+                ProxyScanResult { proxy_name: "winmm.dll".to_string(), is_fallback: false }
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            plan,
+            HookPlan::Koaloader { proxy: "winmm.dll".to_string(), is_fallback: false }
+        );
+    }
+
+    #[test]
+    fn plan_auto_keeps_fallback_flag() {
+        let plan = plan_hook(&ProxyChoice::Auto, &[], &[], |_| ProxyScanResult {
+            proxy_name: "version.dll".to_string(),
+            is_fallback: true,
+        })
+        .unwrap();
+        assert_eq!(
+            plan,
+            HookPlan::Koaloader { proxy: "version.dll".to_string(), is_fallback: true }
+        );
+    }
+
+    #[test]
+    fn plan_manual_skips_scan_even_when_imported() {
+        let plan = plan_hook(
+            &ProxyChoice::Manual("winhttp.dll".to_string()),
+            &["version.dll".to_string()],
+            &[],
+            |_| panic!("manual choice must not scan"),
+        )
+        .unwrap();
+        assert_eq!(
+            plan,
+            HookPlan::Koaloader { proxy: "winhttp.dll".to_string(), is_fallback: false }
+        );
+    }
+
+    #[test]
+    fn plan_manual_existing_dll_returns_proxy_exists() {
+        let err = plan_hook(
+            &ProxyChoice::Manual("WINHTTP.DLL".to_string()),
+            &[],
+            &["winhttp.dll".to_string()],
+            |_| panic!("manual choice must not scan"),
+        )
+        .unwrap_err();
+        assert_eq!(err, HookPlanError::ProxyExists("winhttp.dll".to_string()));
+    }
+
+    #[test]
+    fn plan_manual_rejects_invalid_dll() {
+        let err = plan_hook(
+            &ProxyChoice::Manual("d3d11.dll".to_string()),
+            &[],
+            &[],
+            |_| panic!("manual choice must not scan"),
+        )
+        .unwrap_err();
+        assert!(matches!(err, HookPlanError::InvalidProxy(_)));
+    }
+
+    #[test]
+    fn uninstall_restores_backup_and_leaves_other_dlls() {
+        let temp = tempdir().unwrap();
+        let exe_dir = temp.path().join("bin");
+        fs::create_dir_all(&exe_dir).unwrap();
+
+        fs::write(exe_dir.join("winhttp.dll"), b"koaloader").unwrap();
+        fs::write(exe_dir.join("winhttp.dll.creamlinux-orig"), b"original").unwrap();
+        fs::write(exe_dir.join("smoke_api64.dll"), b"smoke").unwrap();
+        fs::write(exe_dir.join("Koaloader.config.json"), b"{}").unwrap();
+        fs::write(exe_dir.join("SmokeAPI.config.json"), b"{}").unwrap();
+        fs::write(exe_dir.join("dinput8.dll"), b"game dll").unwrap();
+
+        let hook = crate::cache::SmokeHook {
+            exe: "bin/Game.exe".to_string(),
+            smoke_file: "bin/smoke_api64.dll".to_string(),
+            proxy_file: Some("bin/winhttp.dll".to_string()),
+            override_dll: "winhttp".to_string(),
+            is_64bit: true,
+            proxy_choice: ProxyChoice::Manual("winhttp.dll".to_string()),
+            proxy_backup: Some("bin/winhttp.dll.creamlinux-orig".to_string()),
+        };
+
+        SmokeAPI::uninstall_hook(temp.path().to_str().unwrap(), &hook).unwrap();
+
+        assert_eq!(fs::read(exe_dir.join("winhttp.dll")).unwrap(), b"original");
+        assert!(!exe_dir.join("winhttp.dll.creamlinux-orig").exists());
+        assert!(!exe_dir.join("smoke_api64.dll").exists());
+        assert!(!exe_dir.join("Koaloader.config.json").exists());
+        assert!(!exe_dir.join("SmokeAPI.config.json").exists());
+        assert_eq!(fs::read(exe_dir.join("dinput8.dll")).unwrap(), b"game dll");
     }
 }

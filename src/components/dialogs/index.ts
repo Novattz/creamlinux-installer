@@ -15,6 +15,7 @@ export { default as UnlockerChoiceDialog } from './UnlockerChoiceDialog'
 export { default as OptInDialog } from './OptInDialog'
 export { default as RatingDialog } from './RatingDialog'
 export { default as SmokeAPIVotesDialog } from './SmokeAPIVotesDialog'
+export { default as SmokeHookOptionsDialog } from './SmokeHookOptionsDialog'
 
 // Export types
 export type { DialogProps } from './Dialog'
@@ -30,3 +31,4 @@ export type { ApiSettingsDialogProps, ApiSettingsSpec, ApiSettingsField } from '
 export type { UnlockerChoiceDialogProps, UnlockerChoiceOption } from './UnlockerChoiceDialog'
 export type { RatingDialogProps } from './RatingDialog'
 export type { SmokeAPIVotesDialogProps } from './SmokeAPIVotesDialog'
+export type { SmokeHookOptionsDialogProps } from './SmokeHookOptionsDialog'

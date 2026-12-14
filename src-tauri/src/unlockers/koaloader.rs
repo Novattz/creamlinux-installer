@@ -241,6 +241,20 @@ impl Koaloader {
         Ok(scan)
     }
 
+    /// Copies a specific Koaloader proxy DLL next to `exe_path`.
+    pub(crate) fn install_proxy_named(exe_path: &Path, proxy_name: &str) -> Result<(), String> {
+        let exe_dir = exe_path.parent().ok_or("Failed to get executable directory")?;
+        let is_64bit = crate::pe_inspector::is_64bit_exe(exe_path);
+        let proxy_stem = proxy_name.trim_end_matches(".dll");
+
+        let proxy_src = Self::get_proxy_dll(proxy_stem, is_64bit)?;
+        fs::copy(&proxy_src, exe_dir.join(proxy_name))
+            .map_err(|e| format!("Failed to copy Koaloader proxy DLL: {}", e))?;
+
+        info!("Installed Koaloader proxy: {}", proxy_name);
+        Ok(())
+    }
+
     /// Writes Koaloader.config.json targeting the given executable, next to it.
     pub(crate) fn write_koaloader_config(exe_path: &Path) -> Result<(), String> {
         let exe_dir = exe_path.parent().ok_or("Failed to get executable directory")?;

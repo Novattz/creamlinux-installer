@@ -1,10 +1,10 @@
 import { ReactNode, useState, useEffect, useRef } from 'react'
 import { AppContext, AppContextType, ActivityItem } from './AppContext'
 import { useGames, useDlcManager, useGameActions, useToasts } from '@/hooks'
-import { DlcInfo, Config, EpicGame, Game } from '@/types'
+import { DlcInfo, Config, EpicGame, Game, HookOptions } from '@/types'
 import { ActionType } from '@/components/buttons/ActionButton'
 import { ToastContainer } from '@/components/notifications'
-import { ApiSettingsDialog, smokeApiSettingsSpec, screamApiSettingsSpec, OptInDialog, RatingDialog, SmokeAPIVotesDialog, UnlockerChoiceDialog } from '@/components/dialogs'
+import { ApiSettingsDialog, smokeApiSettingsSpec, screamApiSettingsSpec, OptInDialog, RatingDialog, SmokeAPIVotesDialog, SmokeHookOptionsDialog, UnlockerChoiceDialog } from '@/components/dialogs'
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 
@@ -54,6 +54,12 @@ export const AppProvider = ({ children }: AppProviderProps) => {
 
   // Proxy or hook mode choice for SmokeAPI on Proton games
   const [smokeModeDialog, setSmokeModeDialog] = useState<{
+    visible: boolean
+    gameId: string | null
+  }>({ visible: false, gameId: null })
+
+  // Hook mode proxy DLL options dialog
+  const [smokeHookOptionsDialog, setSmokeHookOptionsDialog] = useState<{
     visible: boolean
     gameId: string | null
   }>({ visible: false, gameId: null })
@@ -254,9 +260,27 @@ export const AppProvider = ({ children }: AppProviderProps) => {
   const handleSelectSmokeMode = (action: ActionType) => {
     const gameId = smokeModeDialog.gameId
     setSmokeModeDialog({ visible: false, gameId: null })
-    const game = gameId ? games.find((g) => g.id === gameId) : undefined
+    if (!gameId) return
+
+    if (action === 'install_smoke_hook') {
+      setSmokeHookOptionsDialog({ visible: true, gameId })
+      return
+    }
+
+    const game = games.find((g) => g.id === gameId)
     // runGameAction gives the success toast and activity entry
-    if (gameId && game) runGameAction(gameId, action, game)
+    if (game) runGameAction(gameId, action, game)
+  }
+
+  const handleSmokeHookOptionsClose = () => {
+    setSmokeHookOptionsDialog({ visible: false, gameId: null })
+  }
+
+  const handleSmokeHookOptionsConfirm = (options: HookOptions) => {
+    const gameId = smokeHookOptionsDialog.gameId
+    setSmokeHookOptionsDialog({ visible: false, gameId: null })
+    const game = gameId ? games.find((g) => g.id === gameId) : undefined
+    if (gameId && game) runGameAction(gameId, 'install_smoke_hook', game, options)
   }
 
   const handleOptInAccept = async () => {
@@ -314,13 +338,18 @@ export const AppProvider = ({ children }: AppProviderProps) => {
   // handleSmokeAPIVotesConfirm, which needs to run the action *after* the
   // votes dialog closes without re-triggering handleGameAction's own
   // interception checks (which would just show that dialog again).
-  const runGameAction = async (gameId: string, action: ActionType, game: Game) => {
+  const runGameAction = async (
+    gameId: string,
+    action: ActionType,
+    game: Game,
+    hookOptions?: HookOptions
+  ) => {
     setGames((prevGames) =>
       prevGames.map((g) => (g.id === gameId ? { ...g, installing: true } : g))
     )
 
     try {
-      await executeGameAction(gameId, action, games)
+      await executeGameAction(gameId, action, games, hookOptions)
 
       const product = action.includes('cream') ? 'CreamLinux' : 'SmokeAPI'
       const isUninstall = action.includes('uninstall')
@@ -650,12 +679,21 @@ export const AppProvider = ({ children }: AppProviderProps) => {
             title: 'Hook mode',
             badge: 'alternative',
             description:
-              'Leaves steam_api.dll alone and loads SmokeAPI next to the game exe, through Koaloader if needed. Try this if the game fails to load the Steam API. Needs a launch option in Steam.',
+              'Leaves steam_api.dll alone and loads SmokeAPI next to the game exe, through Koaloader if needed. You can pick the proxy DLL on the next screen. Try this if the game fails to load the Steam API. Needs a launch option in Steam.',
             buttonLabel: 'Install (Hook)',
             buttonVariant: 'secondary',
             onSelect: () => handleSelectSmokeMode('install_smoke_hook'),
           },
         ]}
+      />
+
+      {/* SmokeAPI Hook Options Dialog */}
+      <SmokeHookOptionsDialog
+        visible={smokeHookOptionsDialog.visible}
+        gameId={smokeHookOptionsDialog.gameId}
+        gameTitle={games.find((g) => g.id === smokeHookOptionsDialog.gameId)?.title ?? ''}
+        onClose={handleSmokeHookOptionsClose}
+        onConfirm={handleSmokeHookOptionsConfirm}
       />
 
       {/* ScreamAPI Settings Dialog */}

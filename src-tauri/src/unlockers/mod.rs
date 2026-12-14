@@ -5,6 +5,7 @@ mod screamapi;
 
 pub use creamlinux::CreamLinux;
 pub use smokeapi::SmokeAPI;
+pub(crate) use smokeapi::{plan_hook, HookPlan};
 pub use screamapi::ScreamAPI;
 pub use koaloader::Koaloader;
 

@@ -2,6 +2,7 @@
 /// scan ALL PE files (exe + dll) in the executable's directory 
 /// and collect every import that matches a Koaloader proxy variant.
 use log::{info, warn};
+use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -41,6 +42,35 @@ pub const PROTON_SKIP_PROXIES: &[&str] = &["d3d9.dll", "d3d10.dll", "d3d11.dll",
 pub struct ProxyScanResult {
     pub proxy_name: String,
     pub is_fallback: bool,
+}
+
+/// How the Koaloader proxy DLL is chosen in hook mode.
+#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq)]
+#[serde(tag = "mode", content = "dll", rename_all = "snake_case")]
+pub enum ProxyChoice {
+    #[default]
+    Auto,
+    Manual(String), // e.g. "winhttp.dll"
+}
+
+/// Proxy DLLs the user may pick manually: every Koaloader variant except the
+/// ones Proton replaces with DXVK.
+pub fn selectable_proxies() -> Vec<&'static str> {
+    KOA_VARIANTS
+        .iter()
+        .copied()
+        .filter(|v| !PROTON_SKIP_PROXIES.contains(v))
+        .collect()
+}
+
+/// Lowercase and check a manually chosen proxy DLL against the allowed list.
+pub fn validate_proxy(name: &str) -> Result<String, String> {
+    let lower = name.trim().to_lowercase();
+    if selectable_proxies().contains(&lower.as_str()) {
+        Ok(lower)
+    } else {
+        Err(format!("Invalid proxy DLL: {}", name))
+    }
 }
 
 /// Scan all PE files in the exe's directory (both .exe and .dll, exactly like
@@ -387,4 +417,32 @@ fn parse_pe_imports(path: &Path) -> std::io::Result<Vec<String>> {
     }
 
     Ok(imports)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validate_proxy_accepts_selectable_dlls() {
+        assert_eq!(validate_proxy("winhttp.dll").unwrap(), "winhttp.dll");
+        assert_eq!(validate_proxy("WINHTTP.DLL").unwrap(), "winhttp.dll");
+    }
+
+    #[test]
+    fn validate_proxy_rejects_skipped_and_bad_names() {
+        assert!(validate_proxy("d3d11.dll").is_err());
+        assert!(validate_proxy("../x.dll").is_err());
+        assert!(validate_proxy("foo.dll").is_err());
+        assert!(validate_proxy("").is_err());
+    }
+
+    #[test]
+    fn selectable_proxies_excludes_dxvk_dlls() {
+        let selectable = selectable_proxies();
+        assert!(selectable.contains(&"winhttp.dll"));
+        for skipped in PROTON_SKIP_PROXIES {
+            assert!(!selectable.contains(skipped));
+        }
+    }
 }

@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
 use log::info;
@@ -14,6 +15,9 @@ pub struct Config {
     // Extra Steam library folders to scan, beyond the auto-detected ones
     #[serde(default)]
     pub custom_steam_paths: Vec<String>,
+    // Last manually picked Koaloader proxy DLL per Steam app ID
+    #[serde(default)]
+    pub hook_proxy_prefs: HashMap<String, String>,
 }
 
 impl Default for Config {
@@ -23,6 +27,7 @@ impl Default for Config {
             reporting_opted_in: false,
             reporting_has_seen_prompt: false,
             custom_steam_paths: Vec::new(),
+            hook_proxy_prefs: HashMap::new(),
         }
     }
 }
@@ -144,6 +149,20 @@ where
     updater(&mut config);
     save_config(&config)?;
     Ok(config)
+}
+
+// Remember the manual hook proxy DLL for a game, or clear it for Automatic
+pub fn set_hook_proxy_pref(app_id: &str, dll: Option<&str>) -> Result<(), String> {
+    update_config(|cfg| match dll {
+        Some(dll) => {
+            cfg.hook_proxy_prefs
+                .insert(app_id.to_string(), dll.to_string());
+        }
+        None => {
+            cfg.hook_proxy_prefs.remove(app_id);
+        }
+    })?;
+    Ok(())
 }
 
 // Reset configuration to defaults

@@ -1,3 +1,8 @@
+## [Unreleased]
+
+### Added
+- Manual Koaloader proxy DLL selection in SmokeAPI hook mode (#156). The hook options dialog shows the detected executable, what Automatic would pick, and lets you choose any non-DXVK proxy DLL. Existing DLLs are backed up and restored on uninstall, and the manual choice is remembered across uninstall/reinstall
+
 ## [1.8.0] - 30-10-2026
 
 ### Added

@@ -2,7 +2,7 @@ import { useState, useCallback, useEffect } from 'react'
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import { ActionType } from '@/components/buttons/ActionButton'
-import { Game, DlcInfo } from '@/types'
+import { Game, DlcInfo, HookOptions } from '@/types'
 import { InstallationInstructions } from '@/contexts/AppContext'
 import { useUnlockerSelection } from './useUnlockerSelection'
 
@@ -91,7 +91,7 @@ export function useGameActions() {
 
   // Unified handler for game actions (install/uninstall)
   const handleGameAction = useCallback(
-    async (gameId: string, action: ActionType, games: Game[]) => {
+    async (gameId: string, action: ActionType, games: Game[], hookOptions?: HookOptions) => {
       try {
         // Find the game
         const game = games.find((g) => g.id === gameId)
@@ -130,12 +130,15 @@ export function useGameActions() {
         console.log(`Invoking process_game_action for game ${gameId} with action ${action}`)
 
         // Call the backend with the unified action
-        await invoke('process_game_action', {
-          gameAction: {
-            game_id: gameId,
-            action,
-          },
-        })
+        const gameAction: Record<string, unknown> = {
+          game_id: gameId,
+          action,
+        }
+        if (hookOptions) {
+          gameAction.hook_options = hookOptions
+        }
+
+        await invoke('process_game_action', { gameAction })
       } catch (error) {
         console.error(`Error processing action ${action} for game ${gameId}:`, error)
 

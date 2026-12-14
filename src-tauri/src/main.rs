@@ -18,7 +18,8 @@ mod screamapi_config;
 mod system_info;
 
 use crate::config::Config;
-use crate::unlockers::{CreamLinux, SmokeAPI, Unlocker};
+use crate::pe_inspector::ProxyChoice;
+use crate::unlockers::{plan_hook, CreamLinux, HookPlan, SmokeAPI, Unlocker};
 use epic_scanner::EpicGame;
 use dlc_manager::DlcInfoWithState;
 use installer::{Game, InstallerAction, InstallerType};
@@ -34,10 +35,38 @@ use tauri::{Emitter, Manager};
 use tauri_plugin_updater::Builder as UpdaterBuilder;
 use tokio::time::Instant;
 
+#[derive(Serialize, Deserialize, Debug, Clone, Default)]
+pub struct HookOptions {
+    #[serde(default)]
+    pub proxy: ProxyChoice,
+    #[serde(default)]
+    pub allow_overwrite: bool,
+}
+
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct GameAction {
     game_id: String,
     action: String,
+    #[serde(default)]
+    hook_options: Option<HookOptions>,
+}
+
+#[derive(Serialize, Debug, Clone)]
+pub struct AutoPick {
+    /// "self_hook" or "koaloader"
+    pub method: String,
+    pub dll: String,
+    pub is_fallback: bool,
+}
+
+#[derive(Serialize, Debug, Clone)]
+pub struct HookInspection {
+    pub exe: String,
+    pub is_64bit: bool,
+    pub auto_pick: AutoPick,
+    pub selectable: Vec<String>,
+    pub existing: Vec<String>,
+    pub last_choice: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy)]
@@ -288,13 +317,16 @@ async fn process_game_action(
         "uninstall_cream" => (InstallerType::Cream, InstallerAction::Uninstall),
         "install_smoke" => (InstallerType::Smoke, InstallerAction::Install),
         "uninstall_smoke" => (InstallerType::Smoke, InstallerAction::Uninstall),
-        "install_smoke_hook" => (InstallerType::SmokeHook, InstallerAction::Install),
+        "install_smoke_hook" => (
+            InstallerType::SmokeHook(game_action.hook_options.clone().unwrap_or_default()),
+            InstallerAction::Install,
+        ),
         _ => return Err(format!("Invalid action: {}", game_action.action)),
     };
 
     installer::process_action(
         game_action.game_id.clone(),
-        installer_type,
+        installer_type.clone(),
         action,
         game.clone(),
         app_handle.clone(),
@@ -318,11 +350,11 @@ async fn process_game_action(
                 game.cream_installed = false;
             }
             (InstallerType::Smoke, InstallerAction::Install)
-            | (InstallerType::SmokeHook, InstallerAction::Install) => {
+            | (InstallerType::SmokeHook(_), InstallerAction::Install) => {
                 game.smoke_installed = true;
             }
             (InstallerType::Smoke, InstallerAction::Uninstall)
-            | (InstallerType::SmokeHook, InstallerAction::Uninstall) => {
+            | (InstallerType::SmokeHook(_), InstallerAction::Uninstall) => {
                 game.smoke_installed = false;
             }
         }
@@ -336,6 +368,88 @@ async fn process_game_action(
     }
 
     Ok(updated_game)
+}
+
+#[tauri::command]
+async fn inspect_smoke_hook(
+    game_id: String,
+    state: State<'_, AppState>,
+) -> Result<HookInspection, String> {
+    let game = {
+        let games = state.games.lock();
+        games
+            .get(&game_id)
+            .cloned()
+            .ok_or_else(|| format!("Game with ID {} not found", game_id))?
+    };
+
+    if game.native {
+        return Err("SmokeAPI hook mode is only for Proton/Windows games".to_string());
+    }
+
+    let exe_path = installer::find_game_exe(&game.id, &game.path)
+        .await
+        .ok_or_else(|| format!("Could not find the game executable in {}", game.path))?;
+    let exe_dir = exe_path
+        .parent()
+        .ok_or("Failed to get executable directory")?;
+
+    let is_64bit = pe_inspector::is_64bit_exe(&exe_path);
+    let existing_all: Vec<String> = std::fs::read_dir(exe_dir)
+        .map_err(|e| format!("Failed to read executable directory: {}", e))?
+        .filter_map(Result::ok)
+        .map(|e| e.file_name().to_string_lossy().to_lowercase())
+        .collect();
+
+    let imports = pe_inspector::get_pe_imports(&exe_path);
+    let plan = plan_hook(&ProxyChoice::Auto, &imports, &existing_all, |exclude| {
+        pe_inspector::find_best_proxy(&exe_path, exclude)
+    })
+    .map_err(|e| e.to_string())?;
+
+    let auto_pick = match plan {
+        HookPlan::SelfHook { dll } => AutoPick {
+            method: "self_hook".to_string(),
+            dll,
+            is_fallback: false,
+        },
+        HookPlan::Koaloader { proxy, is_fallback } => AutoPick {
+            method: "koaloader".to_string(),
+            dll: proxy,
+            is_fallback,
+        },
+    };
+
+    let selectable: Vec<String> = pe_inspector::selectable_proxies()
+        .into_iter()
+        .map(|s| s.to_string())
+        .collect();
+    let existing: Vec<String> = selectable
+        .iter()
+        .filter(|dll| existing_all.contains(dll))
+        .cloned()
+        .collect();
+
+    let last_choice = config::load_config()?
+        .hook_proxy_prefs
+        .get(&game_id)
+        .cloned()
+        .filter(|dll| selectable.contains(dll));
+
+    let exe = exe_path
+        .strip_prefix(std::path::Path::new(&game.path))
+        .unwrap_or(&exe_path)
+        .to_string_lossy()
+        .to_string();
+
+    Ok(HookInspection {
+        exe,
+        is_64bit,
+        auto_pick,
+        selectable,
+        existing,
+        last_choice,
+    })
 }
 
 #[tauri::command]
@@ -896,6 +1010,7 @@ fn main() {
             scan_steam_games,
             get_game_info,
             process_game_action,
+            inspect_smoke_hook,
             fetch_game_dlcs,
             stream_game_dlcs,
             get_enabled_dlcs_command,

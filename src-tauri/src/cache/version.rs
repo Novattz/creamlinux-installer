@@ -20,6 +20,10 @@ pub struct SmokeHook {
     pub proxy_file: Option<String>,
     pub override_dll: String,
     pub is_64bit: bool,
+    #[serde(default)]
+    pub proxy_choice: crate::pe_inspector::ProxyChoice,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proxy_backup: Option<String>,
 }
 
 #[allow(dead_code)]
@@ -195,5 +199,48 @@ mod tests {
         manifest.creamlinux_version = Some("v1.5.0".to_string());
         assert!(manifest.is_creamlinux_outdated("v2.0.0"));
         assert!(!manifest.is_creamlinux_outdated("v1.5.0"));
+    }
+
+    #[test]
+    fn test_old_hook_manifest_defaults_to_auto() {
+        let json = r#"{
+            "smokeapi_version": "v1.8.0",
+            "creamlinux_version": null,
+            "smokeapi_hook": {
+                "exe": "Game.exe",
+                "smoke_file": "smoke_api64.dll",
+                "proxy_file": null,
+                "override_dll": "version",
+                "is_64bit": true
+            }
+        }"#;
+        let manifest: GameManifest = serde_json::from_str(json).unwrap();
+        let hook = manifest.smokeapi_hook.unwrap();
+        assert_eq!(hook.proxy_choice, crate::pe_inspector::ProxyChoice::Auto);
+        assert_eq!(hook.proxy_backup, None);
+    }
+
+    #[test]
+    fn test_hook_manifest_manual_round_trip() {
+        let hook = SmokeHook {
+            exe: "bin/Game.exe".to_string(),
+            smoke_file: "bin/smoke_api64.dll".to_string(),
+            proxy_file: Some("bin/winhttp.dll".to_string()),
+            override_dll: "winhttp".to_string(),
+            is_64bit: true,
+            proxy_choice: crate::pe_inspector::ProxyChoice::Manual("winhttp.dll".to_string()),
+            proxy_backup: Some("bin/winhttp.dll.creamlinux-orig".to_string()),
+        };
+        let manifest = GameManifest {
+            smokeapi_version: Some("v1.9.0".to_string()),
+            creamlinux_version: None,
+            smokeapi_hook: Some(hook.clone()),
+        };
+        let json = serde_json::to_string(&manifest).unwrap();
+        let parsed: GameManifest = serde_json::from_str(&json).unwrap();
+        let parsed_hook = parsed.smokeapi_hook.unwrap();
+        assert_eq!(parsed_hook.proxy_choice, hook.proxy_choice);
+        assert_eq!(parsed_hook.proxy_backup, hook.proxy_backup);
+        assert_eq!(parsed_hook.proxy_file, hook.proxy_file);
     }
 }

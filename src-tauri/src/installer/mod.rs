@@ -4,7 +4,8 @@ use crate::cache::{
 };
 use crate::unlockers::{CreamLinux, SmokeAPI, ScreamAPI, Unlocker};
 use crate::epic_scanner::EpicGame;
-use crate::AppState;
+use crate::pe_inspector::ProxyChoice;
+use crate::{AppState, HookOptions};
 use log::{error, info, warn};
 use reqwest;
 use serde::{Deserialize, Serialize};
@@ -17,11 +18,11 @@ use tauri::Manager;
 use tauri::{AppHandle, Emitter};
 
 // Type of installer
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub enum InstallerType {
     Cream,
     Smoke,
-    SmokeHook,
+    SmokeHook(HookOptions),
 }
 
 // Action to perform
@@ -107,11 +108,11 @@ pub async fn process_action(
             install_smokeapi(game, app_handle).await
         }
         (InstallerType::Smoke, InstallerAction::Uninstall)
-        | (InstallerType::SmokeHook, InstallerAction::Uninstall) => {
+        | (InstallerType::SmokeHook(_), InstallerAction::Uninstall) => {
             uninstall_smokeapi(game, app_handle).await
         }
-        (InstallerType::SmokeHook, InstallerAction::Install) => {
-            install_smokeapi_hook(game, app_handle).await
+        (InstallerType::SmokeHook(options), InstallerAction::Install) => {
+            install_smokeapi_hook(game, options, app_handle).await
         }
     }
 }
@@ -309,13 +310,24 @@ async fn install_smokeapi_proton(game: Game, app_handle: AppHandle) -> Result<()
 }
 
 // Install SmokeAPI to a proton game in hook mode (steam_api is left alone)
-async fn install_smokeapi_hook(game: Game, app_handle: AppHandle) -> Result<(), String> {
+async fn install_smokeapi_hook(
+    game: Game,
+    options: HookOptions,
+    app_handle: AppHandle,
+) -> Result<(), String> {
     if game.native {
         return Err("SmokeAPI hook mode is only for Proton/Windows games".to_string());
     }
 
     info!("Installing SmokeAPI (hook) for game: {}", game.title);
     let game_title = game.title.clone();
+
+    // Remove a previous hook install first so a different proxy DLL isn't left behind
+    if let Some(existing_hook) = read_manifest(&game.path)?.smokeapi_hook {
+        info!("Removing previous SmokeAPI hook install before reinstalling");
+        SmokeAPI::uninstall_hook(&game.path, &existing_hook)?;
+        set_smokeapi_hook(&game.path, None)?;
+    }
 
     emit_progress(
         &app_handle,
@@ -327,12 +339,8 @@ async fn install_smokeapi_hook(game: Game, app_handle: AppHandle) -> Result<(), 
         None,
     );
 
-    let client = reqwest::Client::new();
-    let launch_exe = fetch_steamcmd_info(&client, &game.id)
+    let exe_path = find_game_exe(&game.id, &game.path)
         .await
-        .and_then(|info| steam_launch_exe(&info));
-
-    let exe_path = crate::pe_inspector::find_steam_exe(Path::new(&game.path), launch_exe.as_deref())
         .ok_or_else(|| format!("Could not find the game executable in {}", game.path))?;
 
     emit_progress(
@@ -345,12 +353,21 @@ async fn install_smokeapi_hook(game: Game, app_handle: AppHandle) -> Result<(), 
         None,
     );
 
-    let result = SmokeAPI::install_hook(&game.path, &exe_path)
+    let result = SmokeAPI::install_hook(&game.path, &exe_path, &options.proxy, options.allow_overwrite)
         .map_err(|e| format!("Failed to install SmokeAPI: {}", e))?;
 
     let cached_versions = crate::cache::read_versions()?;
     update_game_smokeapi_version(&game.path, cached_versions.smokeapi.latest)?;
     set_smokeapi_hook(&game.path, Some(result.hook.clone()))?;
+
+    // Remember the manual proxy choice across uninstall/reinstall
+    let pref = match &result.hook.proxy_choice {
+        ProxyChoice::Manual(dll) => Some(dll.as_str()),
+        ProxyChoice::Auto => None,
+    };
+    if let Err(e) = crate::config::set_hook_proxy_pref(&game.id, pref) {
+        warn!("Failed to save hook proxy preference: {}", e);
+    }
 
     let message = if result.proxy_fallback {
         "SmokeAPI has been installed, but the game doesn't seem to load any of the proxy DLLs. It might not get loaded."
@@ -382,6 +399,15 @@ async fn install_smokeapi_hook(game: Game, app_handle: AppHandle) -> Result<(), 
 // Launch option Proton needs so it loads our DLL instead of its builtin one
 fn wine_override_command(dll: &str) -> String {
     format!("WINEDLLOVERRIDES=\"{}=n,b\" %command%", dll)
+}
+
+// Resolve the game executable the same way hook install and inspection do
+pub(crate) async fn find_game_exe(app_id: &str, game_path: &str) -> Option<std::path::PathBuf> {
+    let client = reqwest::Client::new();
+    let launch_exe = fetch_steamcmd_info(&client, app_id)
+        .await
+        .and_then(|info| steam_launch_exe(&info));
+    crate::pe_inspector::find_steam_exe(Path::new(game_path), launch_exe.as_deref())
 }
 
 // Uninstall SmokeAPI from a proton game
@@ -1083,5 +1109,13 @@ mod tests {
     #[test]
     fn launch_exe_missing() {
         assert_eq!(steam_launch_exe(&json!({})), None);
+    }
+
+    #[test]
+    fn wine_override_for_winhttp() {
+        assert_eq!(
+            super::wine_override_command("winhttp"),
+            "WINEDLLOVERRIDES=\"winhttp=n,b\" %command%"
+        );
     }
 }
