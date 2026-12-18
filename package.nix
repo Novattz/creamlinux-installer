@@ -1,6 +1,7 @@
 {
   lib,
-  rustPlatform,
+  pkgs,
+  makeRustPlatform,
   runCommand,
   pkg-config,
   fontconfig,
@@ -15,6 +16,16 @@
   libGL,
 }:
 let
+  # gpui needs the Rust pinned in rust-toolchain.toml, usually newer than nixpkgs' own.
+  rustOverlay = builtins.fetchGit {
+    url = "https://github.com/oxalica/rust-overlay";
+    rev = lib.fileContents ./packaging/rust-overlay.rev;
+  };
+  rust = (pkgs.extend (import rustOverlay)).rust-bin.fromRustupToolchainFile ./rust-toolchain.toml;
+  rustPlatform = makeRustPlatform {
+    cargo = rust;
+    rustc = rust;
+  };
   # The app uses piece-native by path from ../placeholder/piece-native, so the source tree is
   # laid out the same way. The Pro icons are private, this build uses the free ones.
   pieceNative = builtins.fetchGit {
