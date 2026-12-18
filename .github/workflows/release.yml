@@ -78,9 +78,23 @@ jobs:
           sha256sum "$asset" > "$asset.sha256"
           echo "ASSET=$asset" >> "$GITHUB_ENV"
 
+      # The release notes are this version's section of the changelog. A pre-release shows the
+      # section of the version it leads up to.
+      - name: Release notes
+        working-directory: creamlinux
+        run: |
+          version=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
+          awk -v head="## [${version}]" '
+            index($0, head) == 1 { found = 1; next }
+            found && /^## \[/ { exit }
+            found { print }
+          ' CHANGELOG.md > release-notes.md
+          test -s release-notes.md || { echo "CHANGELOG.md has no section for ${version}"; exit 1; }
+
       - uses: softprops/action-gh-release@v3
         with:
           prerelease: ${{ contains(github.ref_name, '-') }}
+          body_path: creamlinux/release-notes.md
           files: |
             creamlinux/${{ env.ASSET }}
             creamlinux/${{ env.ASSET }}.sha256
