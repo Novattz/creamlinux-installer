@@ -6,6 +6,7 @@
   fontconfig,
   freetype,
   expat,
+  aws-lc,
   zlib,
   libxkbcommon,
   xorg,
@@ -69,6 +70,8 @@ rustPlatform.buildRustPackage {
 
   nativeBuildInputs = [ pkg-config ];
   buildInputs = [
+    # rustls' crypto. nixpkgs builds aws-lc-sys against the system library.
+    aws-lc
     fontconfig
     freetype
     expat
