@@ -15,7 +15,7 @@ jobs:
     # The oldest supported runner, so the binary runs on older glibc too.
     runs-on: ubuntu-22.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           path: creamlinux
 
@@ -26,7 +26,7 @@ jobs:
           echo "icons=$(cat creamlinux/packaging/piece-icons.rev)" >> "$GITHUB_OUTPUT"
 
       # The app uses piece-native by path from ../placeholder/piece-native.
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           repository: smol-org/piece-native
           ref: ${{ steps.piece.outputs.native }}
@@ -34,7 +34,7 @@ jobs:
 
       # Private: the HugeIcons Pro set, compiled into the release binary. PIECE_ICONS_SSH_KEY is
       # the private half of a read-only deploy key on smol-org/piece-icons.
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           repository: smol-org/piece-icons
           ref: ${{ steps.piece.outputs.icons }}
@@ -57,11 +57,18 @@ jobs:
             *) echo "tag ${GITHUB_REF_NAME} but Cargo.toml says ${version}"; exit 1 ;;
           esac
 
+      # Installs the toolchain pinned in rust-toolchain.toml, before the cache keys on it.
+      - name: Toolchain
+        working-directory: creamlinux
+        run: rustup toolchain install
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: creamlinux -> target
+
       - name: Build
         working-directory: creamlinux
-        run: |
-          rustup show active-toolchain || rustup toolchain install
-          cargo build --release --locked -p creamlinux
+        run: cargo build --release --locked -p creamlinux
 
       - name: Package
         working-directory: creamlinux
@@ -71,7 +78,7 @@ jobs:
           sha256sum "$asset" > "$asset.sha256"
           echo "ASSET=$asset" >> "$GITHUB_ENV"
 
-      - uses: softprops/action-gh-release@v2
+      - uses: softprops/action-gh-release@v3
         with:
           prerelease: ${{ contains(github.ref_name, '-') }}
           files: |
@@ -82,7 +89,7 @@ jobs:
     needs: build
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           # A pre-release only checks the package, so its own commit is enough.
           ref: ${{ contains(github.ref_name, '-') && github.sha || github.event.repository.default_branch }}
@@ -113,7 +120,7 @@ jobs:
   nix:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: DeterminateSystems/nix-installer-action@main
       - name: Build the package with the free icons
         run: nix-build --no-out-link
