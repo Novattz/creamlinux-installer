@@ -1,0 +1,61 @@
+name: v1 updater
+
+# v1's built-in updater reads latest.json from the latest release and installs what it points to,
+# signed with v1's Tauri key. This gives each release one, so v1 AppImages update to v2 by
+# themselves. Only the AppImage entry is listed: a .deb or .rpm install would need a package, and
+# without an entry v1 just carries on as it is.
+on:
+  workflow_run:
+    workflows: [release]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to add latest.json to
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  latest-json:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       !contains(github.event.workflow_run.head_branch, '-'))
+    runs-on: ubuntu-24.04
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      REPO: ${{ github.repository }}
+      TAG: ${{ inputs.tag || github.event.workflow_run.head_branch }}
+    steps:
+      - name: Download the binary
+        run: |
+          mkdir release && cd release
+          gh release download "$TAG" --repo "$REPO" --pattern 'creamlinux-x86_64-linux'
+          gh release download "$TAG" --repo "$REPO" --pattern 'creamlinux-x86_64-linux.sha256'
+          sha256sum -c creamlinux-x86_64-linux.sha256
+
+      - name: Sign with v1's key
+        working-directory: release
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: npx --yes @tauri-apps/cli@2.10.1 signer sign creamlinux-x86_64-linux
+
+      - name: Write and upload latest.json
+        working-directory: release
+        run: |
+          jq -n \
+            --arg version "${TAG#v}" \
+            --arg pub_date "$(date -u +"%Y-%m-%dT%H:%M:%SZ")" \
+            --arg sig "$(cat creamlinux-x86_64-linux.sig)" \
+            --arg url "https://github.com/$REPO/releases/download/$TAG/creamlinux-x86_64-linux" \
+            '{
+              version: $version,
+              notes: "",
+              pub_date: $pub_date,
+              platforms: { "linux-x86_64-appimage": { signature: $sig, url: $url } }
+            }' > latest.json
+          cat latest.json
+          gh release upload "$TAG" latest.json --clobber --repo "$REPO"
