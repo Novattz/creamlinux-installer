@@ -1,67 +1,95 @@
 {
-  cargo-tauri,
-  writeShellScriptBin,
-  stdenv,
-  patchelf,
-  rustPlatform,
-  fetchNpmDeps,
-  nodejs,
-  npmHooks,
-  pkg-config,
   lib,
-  wrapGAppsHook4,
-  glib-networking,
-  openssl,
-  webkitgtk_4_1,
+  rustPlatform,
+  runCommand,
+  pkg-config,
+  fontconfig,
+  freetype,
+  expat,
+  zlib,
+  libxkbcommon,
+  xorg,
+  wayland,
+  vulkan-loader,
+  libGL,
 }:
 let
-  cargoRoot = "src-tauri";
-  src = ./.;
-
-  patchSassEmbedded = writeShellScriptBin "patch-sass-embedded" ''
-    NIX_LD="$(cat ${stdenv.cc}/nix-support/dynamic-linker)"
-    for dart_bin in node_modules/sass-embedded-linux-*/dart-sass/src/dart; do
-      if [ -f "$dart_bin" ]; then
-        ${patchelf}/bin/patchelf --set-interpreter "$NIX_LD" "$dart_bin"
-      fi
-    done
+  # The app uses piece-native by path from ../placeholder/piece-native, so the source tree is
+  # laid out the same way. The Pro icons are private, this build uses the free ones.
+  pieceNative = builtins.fetchGit {
+    url = "https://github.com/smol-org/piece-native";
+    rev = lib.fileContents ./packaging/piece-native.rev;
+  };
+  app = lib.fileset.toSource {
+    root = ./.;
+    fileset = lib.fileset.unions [
+      ./Cargo.toml
+      ./Cargo.lock
+      ./app
+      ./crates
+      ./packaging
+    ];
+  };
+  src = runCommand "creamlinux-src" { } ''
+    mkdir -p $out/placeholder
+    cp -r ${app} $out/creamlinux
+    cp -r ${pieceNative} $out/placeholder/piece-native
+    chmod -R u+w $out
   '';
+  # gpui loads these at runtime instead of linking them.
+  runtimeLibs = [
+    vulkan-loader
+    wayland
+    libGL
+    libxkbcommon
+    xorg.libX11
+    xorg.libxcb
+  ];
 in
 rustPlatform.buildRustPackage {
-  pname = "creamlinux-installer";
-  version = "1.8.0-unstable-2026-10-30";
+  pname = "creamlinux";
+  version = (lib.importTOML ./Cargo.toml).workspace.package.version;
   inherit src;
+  sourceRoot = "creamlinux-src/creamlinux";
 
-  cargoLock.lockFile = ./src-tauri/Cargo.lock;
-
-  npmDeps = fetchNpmDeps {
-    inherit src;
-    hash = "sha256-enRmKLvesMUvkhWis6igskpZtu3Xp6b26xNH2DAmXVw=";
+  cargoLock = {
+    lockFile = ./Cargo.lock;
+    # gpui comes from git, pinned by rev in Cargo.lock.
+    allowBuiltinFetchGit = true;
   };
 
-  nativeBuildInputs = [
-    cargo-tauri.hook
-    nodejs
-    npmHooks.npmConfigHook
-    pkg-config
-  ]
-  ++ lib.optionals stdenv.hostPlatform.isLinux [
-    wrapGAppsHook4
-  ];
-
-  buildInputs = lib.optionals stdenv.hostPlatform.isLinux [
-    glib-networking
-    openssl
-    webkitgtk_4_1
-  ];
-
-  inherit cargoRoot;
-
-  buildAndTestSubdir = cargoRoot;
-
-  preBuild = ''
-    ${patchSassEmbedded}/bin/patch-sass-embedded
+  postPatch = ''
+    substituteInPlace Cargo.toml --replace-fail ', features = ["pro-icons"]' ""
   '';
 
-  env.NO_STRIP = true;
+  cargoBuildFlags = [
+    "-p"
+    "creamlinux"
+  ];
+
+  nativeBuildInputs = [ pkg-config ];
+  buildInputs = [
+    fontconfig
+    freetype
+    expat
+    zlib
+  ]
+  ++ runtimeLibs;
+
+  postInstall = ''
+    install -Dm644 packaging/dev.tickbase.creamlinux.desktop -t $out/share/applications
+    install -Dm644 packaging/creamlinux.png $out/share/icons/hicolor/256x256/apps/creamlinux.png
+  '';
+
+  postFixup = ''
+    patchelf --add-rpath ${lib.makeLibraryPath runtimeLibs} $out/bin/creamlinux
+  '';
+
+  meta = {
+    description = "Installs DLC unlockers into Steam games on Linux";
+    homepage = "https://github.com/Novattz/creamlinux-installer";
+    license = lib.licenses.mit;
+    platforms = lib.platforms.linux;
+    mainProgram = "creamlinux";
+  };
 }

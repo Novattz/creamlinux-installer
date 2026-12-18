@@ -1,0 +1,20 @@
+[workspace]
+resolver = "2"
+members = ["app", "crates/core"]
+
+[workspace.package]
+version = "2.0.0"
+edition = "2024"
+publish = false
+
+[workspace.dependencies]
+creamlinux-core = { path = "crates/core" }
+piece-native = { path = "../placeholder/piece-native/crates/ui", features = ["pro-icons"] }
+# Same pin as piece-native, both crates have to agree on one gpui.
+gpui = { git = "https://github.com/sonorahq/gpui", rev = "c208660a094818e9c0e9aca8c9611568fc939ad3" }
+gpui_platform = { git = "https://github.com/sonorahq/gpui", rev = "c208660a094818e9c0e9aca8c9611568fc939ad3", features = ["font-kit", "wayland", "x11"] }
+log = "0.4"
+
+# gpui is slow to render unoptimized.
+[profile.dev.package."*"]
+opt-level = 2

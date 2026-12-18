@@ -1,0 +1,21 @@
+[package]
+name = "creamlinux"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+async-channel = "2"
+anyhow = "1"
+creamlinux-core.workspace = true
+piece-native.workspace = true
+gpui.workspace = true
+gpui_platform.workspace = true
+log.workspace = true
+env_logger = "0.11"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11"
+
+[dev-dependencies]
+tempfile = "3"

@@ -1,3 +1,48 @@
+## [2.0.0] - 18-12-2026
+
+> CreamLinux 2.0.0 is a complete rewrite of the application in Rust and GPUI, replacing Tauri and React. The main goals of this rewrite were to reduce resource usage, improve responsiveness and make managing your games easier. This also removes the dependency on WebKitGTK, along with the NVIDIA workaround some users needed.
+
+### Added
+
+#### Library and navigation
+- Redesigned game library with cover art from Steam's local cache, filters for Unlocked, Updates and Problems, and adjustable cover sizes
+- A page for each game with its DLCs next to the unlocker details, and a cover rail for switching games without going back to the library
+- Search from anywhere with Ctrl K
+- Keyboard shortcuts: Esc to go back, Up and Down for the previous and next game, Ctrl B for the cover rail and Ctrl S for settings
+- Games left with an unlocker for the wrong build, after switching between native and Proton, are listed under Problems
+
+#### DLC management
+- DLC changes are saved as you toggle them, without reinstalling (`cream_api.ini` for CreamLinux, `smoke.config.zon` for Smoke)
+- Added the ability to add a DLC by its ID when Steam's list is missing it
+- Switches for Smoke's logging and inventory items
+
+#### Unlockers and updates
+- Smoke hook mode for native Linux games, loaded through an `LD_PRELOAD` launch option. Game files stay untouched, so it keeps working after game updates
+- Choose which DLL Smoke's hook mode uses in Proton games instead of relying on the automatic pick ([#156](https://github.com/Novattz/creamlinux-installer/issues/156), based on [#157](https://github.com/Novattz/creamlinux-installer/pull/157) by @Faris-Faiz). Changing the DLL on an installed game keeps its settings. If the game ships its own copy of that DLL, it's backed up as `<dll>.creamlinux-orig` after you confirm, and restored when you uninstall
+- Added the ability to undo unlocker removal. Undo reinstalls the same unlocker with the same DLCs
+- Community votes next to every install option, and a "Did it work?" prompt on the game page when reporting is enabled
+- "Update all" updates every game with an outdated unlocker, one at a time
+
+#### Desktop integration
+- CreamLinux adds itself to your application launcher on first launch and keeps the entry pointing to the binary's current location
+- Added three icon styles: solid (default), outline and duotone
+
+### Changed
+- SmokeAPI is now Smoke, from [acidicoala/smoke](https://github.com/acidicoala/smoke) (v5). The old SmokeAPI repository is archived. SmokeAPI 4 installs are recognized and moved to Smoke 5 when updated, including their settings
+- Unlocker updates are no longer installed automatically. Games with an available update appear under Updates with an "Update to X" button
+- Replaced installation dialogs with inline controls and progress indicators. The recommended unlocker is the main button, the others are in the menu next to it
+- Settings open in a window over the app instead of taking over the page
+- DLC lists are cached per game, so a game page shows its list right away. Lists older than a day are refreshed in the background
+- Koaloader is only downloaded when a hook mode install needs it
+- Settings and reporting preferences from 1.x carry over, and games set up with 1.x are still recognized
+
+### Removed
+- The Overview page
+- AppImage, .deb and .rpm packages. Releases are a single binary for now
+
+### Known issues
+- Epic games are listed but can't be unlocked while ScreamAPI's GitHub repository is disabled
+
 ## [1.8.0] - 30-10-2026
 
 ### Added
@@ -28,8 +73,6 @@
 > This isn't the end of it, either there's still plenty I want to overhaul, and performance is next on the list since I know the AppImage build has been running laggy for some people.
 >
 > Thanks for sticking with this project, for the kind words, and for actually using it. I honestly didn't expect to hit 100 stars given how much I still had (and have) left to learn and fix along the way and somehow we're past 300 now. That means a lot.
-
-![Overview Page](./src/assets/screenshot.png)
 
 ### Added
 - Custom Steam library paths. Add extra folders to scan for Steam games from Settings, for libraries that aren't auto-detected

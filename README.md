@@ -1,185 +1,111 @@
 # CreamLinux
 
-CreamLinux is a GUI application for Linux that simplifies the management of DLC IDs in Steam games. It provides a user-friendly interface to install and configure CreamAPI (for native Linux games), SmokeAPI (for Windows games running through Proton) and ScreamAPI (Epic Games).
+CreamLinux is a desktop app for managing DLC unlockers for Steam games on Linux. It scans your Steam libraries and lets you install, configure, update and remove unlockers for each game.
 
-## Watch the demo here:
+It supports [CreamLinux](https://github.com/anticitizn/creamlinux) for native Linux games and [Smoke](https://github.com/acidicoala/smoke) (formerly SmokeAPI) for both native games and games running through Proton.
 
-[![Watch the demo](./src/assets/screenshot1.png)](https://www.youtube.com/watch?v=neUDotrqnDM)
+CreamLinux doesn't download DLC files. They need to be present in the game's installation.
 
-## Features
+![Screenshot](./docs/library.png)
 
-- **Auto-discovery**: Automatically finds Steam games installed on your system
-- **Native support**: Installs CreamLinux for native Linux games
-- **Proton support**: Installs SmokeAPI for Windows games running through Proton
-- **Epic Games support**: Installs ScreamAPI for games running through Heroic/Legendary
-- **DLC management**: Easily select which DLCs to enable
-- **Modern UI**: Clean, responsive interface that's easy to use
+[Download the latest release](https://github.com/Novattz/creamlinux-installer/releases/latest) · [Changelog](CHANGELOG.md) · [Report an issue](https://github.com/Novattz/creamlinux-installer/issues)
 
 ## Installation
 
-### AppImage (Recommended)
+### Binary
 
-1. Download the latest `creamlinux.AppImage` from the [Releases](https://github.com/Novattz/creamlinux-installer/releases) page
-2. Make it executable:
-   ```bash
-   chmod +x creamlinux.AppImage
-   ```
-3. Run it:
+1. Download `creamlinux-x86_64-linux` from the [latest release](https://github.com/Novattz/creamlinux-installer/releases/latest).
+2. Make it executable and run it:
 
-   ```bash
-   ./creamlinux.AppImage
+   ```sh
+   chmod +x creamlinux-x86_64-linux
+   ./creamlinux-x86_64-linux
    ```
 
-   For Nvidia users use this command:
+On first launch, CreamLinux adds itself to your application launcher. It checks for updates at startup. You can install them from **Settings**.
 
-   ```
-   WEBKIT_DISABLE_DMABUF_RENDERER=1 ./creamlinux.AppImage
-   ```
+<details>
+<summary>NixOS</summary>
 
-### Nix
-You can add this package to your configuration using `pkgs.fetchFromGitHub`:
+Add the package to your NixOS configuration. Both examples build from source with the free icon set.
+
+Without flakes, `builtins.fetchGit` fetches the repository without a hash:
+
 ```nix
+{ pkgs, ... }:
 let
-  creamlinux = import (pkgs.fetchFromGitHub {
-    owner = "Novattz";
-    repo = "creamlinux-installer";
-    rev = "main"; # replace with a commit hash to pin the version
-    hash = ""; # paste the value returned by the error your rebuild will output
-  }) { inherit pkgs; };
-in
-{
-  environment.systemPackages = [ creamlinux ];
-}
-```
-or, using `builtins.fetchTarball`:
-```nix
-let
-  creamlinux = import (builtins.fetchTarball {
-    url = "https://github.com/Novattz/creamlinux-installer/archive/main.tar.gz";
-    sha256 = ""; # See above
-  }) { inherit pkgs; };
-in
-{
-  environment.systemPackages = [ creamlinux ];
-}
-```
-alternatively and if you want to pin the package version, using [npins](https://github.com/andir/npins):
-```bash
-npins add github Novattz creamlinux-installer --branch main
-```
-```nix
-let
-  sources = import ./npins;
-in
-{
-  environment.systemPackages = [
-    (import sources.creamlinux-installer { inherit pkgs; })
-  ];
-}
-```
-Those are the recommended methods to add creamlinux-installer to your environment. However, you could also add it as an input of your flake, like so:
-```nix
-{
-  inputs = {
-    nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
-    creamlinux-installer = {
-      type = "github";
-      owner = "Novattz";
-      repo = "creamlinux-installer";
-      flake = false;
-    };
+  src = builtins.fetchGit {
+    url = "https://github.com/Novattz/creamlinux-installer";
+    ref = "main";
+    # rev = "...";  # Pin a commit for reproducible builds.
   };
+in
+{
+  environment.systemPackages = [ (import src { inherit pkgs; }) ];
 }
 ```
-Then, in your configuration:
+
+With flakes, add the repository as an input. `flake.lock` keeps track of the revision for you:
+
 ```nix
-environment.systemPackages = [
-  (import inputs.creamlinux-installer { inherit pkgs; })
-];
+# flake.nix
+inputs.creamlinux = {
+  url = "github:Novattz/creamlinux-installer";
+  flake = false;
+};
+
+# configuration.nix, with inputs passed through specialArgs
+environment.systemPackages = [ (import inputs.creamlinux { inherit pkgs; }) ];
 ```
-Similarly to running the AppImage, you will need to set `WEBKIT_DISABLE_DMABUF_RENDERER=1` if your GPU is from Nvidia in order to run the package.
 
-### Building from Source
+To use the prebuilt release with the full icon set, import `bin.nix` instead: `import (src + "/bin.nix") { inherit pkgs; }`, or `import "${inputs.creamlinux}/bin.nix" { inherit pkgs; }` with flakes.
 
-#### Prerequisites
+CreamLinux doesn't update itself when installed through Nix. Update the input (`nix flake update creamlinux`) or the pinned revision instead.
 
-- Rust 1.88 or later
-- Node.js 18 or later
-- webkit2gtk-4.1 (libwebkit2gtk-4.1 for debian)
-- npm or yarn
+</details>
 
-#### Steps
+<details>
+<summary>Build from source</summary>
 
-1. Clone the repository:
+Install Rust through rustup, along with `pkg-config` and the development packages for Fontconfig, FreeType, xkbcommon, XCB, Wayland and Vulkan. The repository pins the Rust toolchain in `rust-toolchain.toml`.
 
-   ```bash
-   git clone https://github.com/Novattz/creamlinux-installer.git
-   cd creamlinux-installer
-   ```
+The commands below check out the same [piece-native](https://github.com/smol-org/piece-native) revision as the release build and disable the private icon set in your local copy of `Cargo.toml`.
 
-2. Install dependencies:
-
-   ```bash
-   npm install # or yarn
-   ```
-
-3. Build the application:
-
-   ```bash
-   NO_STRIP=true npm run tauri build
-   ```
-
-4. The compiled binary will be available in `src-tauri/target/release/creamlinux`, and the AppImage, .deb and .rpm in `src-tauri/target/release/bundle/`. On Nvidia GPUs, run it with `WEBKIT_DISABLE_DMABUF_RENDERER=1` set.
-
-### Desktop Integration
-
-If you're using the AppImage version, you can integrate it into your desktop environment:
-
-1. Create a desktop entry file:
-
-   ```bash
-   mkdir -p ~/.local/share/applications
-   ```
-
-2. Create `~/.local/share/applications/creamlinux.desktop` with the following content (adjust the path to your AppImage):
-
-   ```
-   [Desktop Entry]
-   Name=Creamlinux
-   Exec=/absolute/path/to/CreamLinux.AppImage
-   Icon=/absolute/path/to/creamlinux-icon.png
-   Type=Application
-   Categories=Game;Utility;
-   Comment=DLC Manager for Steam games on Linux
-   ```
-
-3. Update your desktop database so creamlinux appears in your app launcher:
-
-```bash
-update-desktop-database ~/.local/share/applications
+```sh
+mkdir creamlinux-build && cd creamlinux-build
+git clone https://github.com/Novattz/creamlinux-installer.git
+git clone https://github.com/smol-org/piece-native.git placeholder/piece-native
+cd creamlinux-installer
+git -C ../placeholder/piece-native checkout --detach "$(cat packaging/piece-native.rev)"
+sed -i '/^piece-native = /s/, features = \["pro-icons"\]//' Cargo.toml
+cargo build --release --locked
 ```
+
+The executable is `target/release/creamlinux`.
+
+</details>
 
 ## Troubleshooting
 
-### Common Issues
+If a game stops working after an update, check its launch options in Steam against the instructions on the game page. If you recently switched between native Linux and Proton, check **Problems** for a mismatched installation.
 
-- **Game doesn't load**: Make sure the launch options are correctly set in Steam
-- **DLCs not showing up**: Try refreshing the game list and reinstalling
-- **Cannot find Steam**: Ensure Steam is installed and you've launched it at least once
+CreamLinux clears the log each time it starts. **Save a copy before reopening the app** if you need to report a crash. For more detailed logging, start it from a terminal with `RUST_LOG=debug`, for example `RUST_LOG=debug ./creamlinux-x86_64-linux`.
 
-### Debug Logs
+| Default path | Contents |
+| --- | --- |
+| `~/.config/creamlinux/config.json` | Settings and reporting preferences |
+| `~/.cache/creamlinux/` | Downloaded unlockers, cached DLC lists and local reports |
+| `~/.cache/creamlinux/creamlinux.log` | Log from the most recent session |
+| `creamlinux.json` in a game directory | Installation details for that game |
 
-Logs are stored at: `~/.cache/creamlinux/creamlinux.log`
-
-Found a bug? Please report it on the [GitHub Issues page](https://github.com/Novattz/creamlinux-installer/issues).
-
-## License
-
-This project is licensed under the MIT License - see the [LICENSE](LICENSE.md) file for details.
+When [reporting a bug](https://github.com/Novattz/creamlinux-installer/issues), include your CreamLinux version, Linux distribution, the affected game and whether it runs natively or through Proton.
 
 ## Credits
 
-- [Creamlinux](https://github.com/anticitizn/creamlinux) - Native support
-- [SmokeAPI](https://github.com/acidicoala/SmokeAPI) - Proton support
-- [Tauri](https://tauri.app/) - Framework for building the desktop application
-- [React](https://reactjs.org/) - UI library
+- [CreamLinux](https://github.com/anticitizn/creamlinux) by anticitizn, the native unlocker
+- [Smoke](https://github.com/acidicoala/smoke) and [Koaloader](https://github.com/acidicoala/Koaloader) by acidicoala
+- [GPUI](https://github.com/sonorahq/gpui), the UI framework
+
+## License
+
+MIT, see [LICENSE](LICENSE.md).

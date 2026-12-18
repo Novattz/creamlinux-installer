@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=CreamLinux
+Comment=Install DLC unlockers into Steam games
+Exec=creamlinux
+Icon=creamlinux
+Terminal=false
+Categories=Game;Utility;
+StartupWMClass=dev.tickbase.creamlinux
