@@ -15,7 +15,7 @@
   libGL,
 }:
 let
-  version = "0.1.0";
+  version = "2.0.0";
   # gpui loads these at runtime instead of linking them.
   runtimeLibs = [
     vulkan-loader
@@ -32,7 +32,7 @@ stdenv.mkDerivation {
 
   src = fetchurl {
     url = "https://github.com/Novattz/creamlinux-installer/releases/download/v${version}/creamlinux-x86_64-linux";
-    hash = lib.fakeHash;
+    hash = "sha256-wy7192zxubOnJr41qLVwGwBDO7NXRN7Uv/5vvNL350I=";
   };
 
   dontUnpack = true;
